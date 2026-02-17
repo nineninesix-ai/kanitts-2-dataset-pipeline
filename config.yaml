@@ -1,0 +1,79 @@
+base_settings:
+  audio_codec: nvidia/nemo-nano-codec-22khz-0.6kbps-12.5fps
+  num_readers: 8
+  qsize: 100000
+  OUT_DIR: shards 
+  gzip_level: 1
+  buffer_size: 16777216
+  lines_per_file: 50000
+  load_dataset_num_proc: 20
+
+speaker_embedding_settings:
+  add_speaker_emb: true
+  model:
+    name: "nineninesix/speaker-emb-tbr"                     # WavLM pretrained model repo
+    embedding_column: "wavlm_embedding"                  # Output column name
+
+  # Audio Processing
+  audio:
+    target_sample_rate: 16000            # Target sample rate (Hz)
+    max_duration_sec: 30.0               # Maximum audio duration (20 seconds recommended for WavLM)
+
+  # Processing Configuration
+  processing:
+    batch_size: 2
+    use_multiprocessing: true            # Enable multi-GPU processing
+
+  clustering:
+    do_clusters: false
+    speaker_column: label           # Output column name for cluster labels
+    UMAP:
+      n_neighbors: 15
+      min_dist: 0.1
+      metric: cosine
+      random_state: 42
+      n_components: 5
+    HDBSCAN:
+      min_cluster_size: 15
+      min_samples: 3
+      metric: euclidean
+      cluster_selection_method: eom
+
+  group_sp_emb:
+    do_this: true
+    group_by_column_name: speaker
+    grouped_embedding_column: grouped_sp_emb
+
+# ==================== Load Datasets =======================
+
+hf_datasets:
+
+  - name: hf_repo/dataset_name
+    sub_name: null                # Dataset subset/configuration (e.g., 'clean', 'other'), or null
+    split: train                  # Dataset split to use ('train', 'test', 'validation', etc.)
+    text_column_name: text
+    audio_column_name: audio
+    speaker_column_name: null     # if speaker column exist
+    add_constant:     # or null
+      - key: speaker
+        value: kate
+      - key: lang_tag
+        value: en_us
+
+  - name: hf_repo/dataset_name
+    sub_name: null                # Dataset subset/configuration (e.g., 'clean', 'other'), or null
+    split: train                  # Dataset split to use ('train', 'test', 'validation', etc.)
+    text_column_name: text
+    audio_column_name: audio
+    speaker_column_name: null
+    add_constant:     # or null
+      - key: speaker
+        value: simon
+      - key: lang_tag
+        value: en_boston
+
+# ===================== Save Dataset ======================
+
+save_settings:
+  local: train_dataset                        # dataset dir
+  hf_upload: repo/dataset_name                # repo/name
