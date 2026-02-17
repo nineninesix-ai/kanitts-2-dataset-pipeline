@@ -648,7 +648,8 @@ Filtering with a threshold around **0.6** removes the worst samples while keepin
 
 It`s example for our work...
 
-<img width="554" height="407" alt="image" src="https://github.com/user-attachments/assets/2784c0b7-ed38-4e16-905d-c89b68c7dded" />
+<img width="558" height="409" alt="image" src="https://github.com/user-attachments/assets/2237fa2c-d167-48f9-9765-b1596de8a80b" />
+
 
 
 ### Computing cosine similarity
