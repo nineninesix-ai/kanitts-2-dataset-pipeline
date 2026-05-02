@@ -72,6 +72,8 @@ tmp/
 artifacts/
 data/raw/
 data/tmp/
+ky_audio_corpus/
+ky_audio_corpus_speaker/
 
 # ---- OS crap from editors ----
 *.~lock.*

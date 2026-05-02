@@ -21,8 +21,13 @@ class PipelineManager:
         self.speaker_emb_settings = self.config_manager.get_speaker_embedding_settings()
         self.num_gpus = torch.cuda.device_count()
 
-        # Ensure output directory exists
-        os.makedirs(self.base_settings.OUT_DIR, exist_ok=True)
+        # Datasets that finished the speaker-embedding step but skipped tokenization
+        # (do_tokenize: false). Concatenated and saved at the end of run().
+        self.untokenized_datasets: List = []
+
+        # Ensure output directory exists only if we'll actually produce shards.
+        if self.base_settings.do_tokenize:
+            os.makedirs(self.base_settings.OUT_DIR, exist_ok=True)
 
         # Set spawn start method once — used by both speaker embedding
         # (WavLMEmbedder multi-GPU) and tokenization workers.
@@ -169,8 +174,10 @@ class PipelineManager:
         print(f"📝 Dataset prefix: {dataset_config.dataset_prefix}")
         print(f"{'='*60}")
 
-        # Load dataset
-        processor = DatasetProcessor(dataset_config)
+        # When skipping tokenization, keep the audio at its source sample rate
+        # (no resample to 22050 Hz — that's only meaningful for the codec).
+        sample_rate = 22050 if self.base_settings.do_tokenize else None
+        processor = DatasetProcessor(dataset_config, sample_rate=sample_rate)
         processor.load_dataset(num_proc=self.base_settings.load_dataset_num_proc)
 
         # ── Speaker Embedding Step ─────────────────────────────────────────────
@@ -208,6 +215,19 @@ class PipelineManager:
 
             print(f"✅ Group Embeddings done.")
             print(f"   Columns preserved through tokenization: {processor.preserve_columns}")
+        # ──────────────────────────────────────────────────────────────────────
+
+        # ── Skip tokenization branch ─────────────────────────────────────────
+        # Stash the speaker-embedded dataset (audio + wavlm_embedding +
+        # optional speaker_id) and let assemble_and_save_final_dataset() save
+        # it directly. The audio_spk copy is already removed by the embedder.
+        if not self.base_settings.do_tokenize:
+            print(f"\n{'─'*60}")
+            print("⏭️  do_tokenize: false — skipping NanoCodec tokenization.")
+            print(f"   Dataset kept with columns: {processor.get_dataset().column_names}")
+            print(f"{'─'*60}")
+            self.untokenized_datasets.append(processor.get_dataset())
+            return
         # ──────────────────────────────────────────────────────────────────────
 
         # Setup multiprocessing queue
@@ -321,20 +341,32 @@ class PipelineManager:
     def assemble_and_save_final_dataset(self):
         """Assemble all processed shards into final dataset and save/upload"""
         print(f"\n{'='*60}")
-        print("🔨 Assembling final dataset from all shards...")
+        print("🔨 Assembling final dataset...")
         print(f"{'='*60}")
 
-        # Load all JSONL.gz files from output directory
-        shard_files = os.path.join(self.base_settings.OUT_DIR, "*.jsonl.gz")
-        print(f"📂 Loading shards from: {shard_files}")
+        if not self.base_settings.do_tokenize:
+            # No tokenization shards — concatenate the in-memory speaker-embedded
+            # datasets and save them directly (audio column preserved as Audio).
+            if not self.untokenized_datasets:
+                print("⚠️  No datasets were processed — nothing to save.")
+                return
+            if len(self.untokenized_datasets) == 1:
+                final_dataset = self.untokenized_datasets[0]
+            else:
+                print(f"🔗 Concatenating {len(self.untokenized_datasets)} datasets...")
+                final_dataset = concatenate_datasets(self.untokenized_datasets)
+        else:
+            # Load all JSONL.gz files from output directory
+            shard_files = os.path.join(self.base_settings.OUT_DIR, "*.jsonl.gz")
+            print(f"📂 Loading shards from: {shard_files}")
 
-        final_dataset = load_dataset(
-            "json",
-            data_dir=self.base_settings.OUT_DIR,
-            data_files="*.jsonl.gz",
-            split='train',
-            verification_mode='no_checks'
-        )
+            final_dataset = load_dataset(
+                "json",
+                data_dir=self.base_settings.OUT_DIR,
+                data_files="*.jsonl.gz",
+                split='train',
+                verification_mode='no_checks'
+            )
 
         print(f"✅ Final dataset assembled: {len(final_dataset)} samples")
 

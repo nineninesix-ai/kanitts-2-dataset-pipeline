@@ -1,3 +1,5 @@
+import uuid
+
 import numpy as np
 from umap import UMAP
 from hdbscan import HDBSCAN
@@ -34,7 +36,7 @@ class SpeakerMakerUnsupervised:
     """
 
     def __init__(self, cluster_config, embedding_column: str = 'wavlm_embedding',
-                 speaker_column: str = 'speaker_id'):
+                 speaker_column: str = 'speaker_id', uuid_labels: bool = False):
         """
         Initialize the unsupervised speaker clustering system.
 
@@ -46,10 +48,14 @@ class SpeakerMakerUnsupervised:
                 embeddings. Defaults to 'wavlm_embedding'.
             speaker_column (str): Name of the output column for cluster IDs.
                 Defaults to 'speaker_id'.
+            uuid_labels (bool): If true, after clustering replace integer cluster
+                IDs with uuid4 strings. Avoids label collisions when mixing this
+                dataset with others during training.
         """
         self.cfg = cluster_config
         self.embedding_column = embedding_column
         self.speaker_column = speaker_column
+        self.uuid_labels = uuid_labels
         self.pre_reducer = UMAP(**self.cfg['UMAP'])
         self.clusterer = HDBSCAN(**self.cfg['HDBSCAN'])
 
@@ -153,6 +159,20 @@ class SpeakerMakerUnsupervised:
         desc = 'Removing noise samples'
         dataset = dataset.filter(lambda i: i[self.speaker_column] >= 0, num_proc=10, desc=desc)
         print(f"[Speaker Clustering] Final dataset size: {len(dataset)} samples")
+
+        # Optional: replace integer cluster IDs with uuid4 strings
+        if self.uuid_labels:
+            int_ids = dataset[self.speaker_column]
+            unique_ids = sorted(set(int_ids))
+            mapping = {i: str(uuid.uuid4()) for i in unique_ids}
+            new_column = [mapping[i] for i in int_ids]
+            dataset = dataset.remove_columns(self.speaker_column)
+            dataset = dataset.add_column(self.speaker_column, new_column)
+            print(
+                f"[Speaker Clustering] Remapped {len(mapping)} cluster IDs to "
+                f"uuid4 labels in column '{self.speaker_column}'"
+            )
+
         print(f"[Speaker Clustering] Pipeline completed successfully!\n")
 
         return dataset

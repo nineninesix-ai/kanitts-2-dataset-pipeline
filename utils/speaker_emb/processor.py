@@ -35,6 +35,7 @@ class SpeakerEmbeddingProcessor:
             model_name=settings.model_name,
             target_sr=settings.target_sr,
             max_audio_sec=settings.max_audio_sec,
+            min_audio_sec=settings.min_audio_sec,
             batch_size=settings.batch_size,
             embedding_column_name=settings.embedding_column,
             use_multiprocessing=settings.use_multiprocessing,
@@ -52,11 +53,13 @@ class SpeakerEmbeddingProcessor:
           2. Copy raw bytes to a temporary "audio_spk" column.
           3. Decode "audio_spk" at target_sr (16 kHz) for embedding.
           4. Decode original audio column back at 22050 Hz for tokenization.
-          5. Filter samples shorter than 0.7 s (too short for reliable embedding).
-          6. Generate embeddings; remove "audio_spk".
-          7. Filter samples with NaN embeddings (mandatory, before all downstream steps).
-          8. Optionally run UMAP + HDBSCAN clustering.
-          9. Optionally run per-speaker embedding averaging (group_sp_emb).
+          5. Generate embeddings; remove "audio_spk". The embedder marks
+             too-short samples (< min_audio_sec) and per-sample failures with
+             NaN placeholders inside the batch loop — no extra decode pass.
+          6. Filter samples with NaN embeddings (catches both too-short
+             samples and genuine model NaN outputs).
+          7. Optionally run UMAP + HDBSCAN clustering.
+          8. Optionally run per-speaker embedding averaging (group_sp_emb).
 
         Args:
             dataset:      HuggingFace Dataset loaded at 22050 Hz.
@@ -92,16 +95,10 @@ class SpeakerEmbeddingProcessor:
             Audio(sampling_rate=original_sr, decode=True),
         )
 
-        # Step 5 — filter samples shorter than 0.7 s
-        dataset = dataset.filter(
-            lambda i: (
-                len(i["audio_spk"]["array"]) / i["audio_spk"]["sampling_rate"] >= 0.7
-            ),
-            num_proc=5,
-            desc="Filtering short audio",
-        )
-
-        # Step 6 — generate embeddings using audio_spk
+        # Step 5 — generate embeddings using audio_spk.
+        # Length check (min_audio_sec) is applied inside WavLMWorker.process_batch
+        # to avoid an extra full-decode pass over the dataset; too-short samples
+        # produce NaN embeddings and are dropped by the NaN filter below.
         dataset = self.embedder.embed_dataset(
             dataset=dataset,
             audio_column="audio_spk",
@@ -111,7 +108,9 @@ class SpeakerEmbeddingProcessor:
         # Remove temporary column
         dataset = dataset.remove_columns("audio_spk")
 
-        # Step 7 — filter NaN embeddings (mandatory before clustering / grouping)
+        # Step 6 — filter NaN embeddings (mandatory before clustering / grouping).
+        # Catches both too-short audio (placeholder NaNs from the embedder) and
+        # any genuine model NaN outputs.
         emb_col = self.settings.embedding_column
         initial_size = len(dataset)
         dataset = dataset.filter(
@@ -135,6 +134,7 @@ class SpeakerEmbeddingProcessor:
                 },
                 embedding_column=self.settings.embedding_column,
                 speaker_column=self.settings.clustering_speaker_column,
+                uuid_labels=self.settings.uuid_labels,
             )
             dataset = speaker_maker(dataset)
 

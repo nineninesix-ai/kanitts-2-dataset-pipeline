@@ -36,6 +36,7 @@ class EmbedderConfig:
     model_name: str = "Orange/Speaker-wavLM-tbr"
     target_sr: int = 16000
     max_audio_sec: float = 30.0  # WavLM supports up to 30 seconds
+    min_audio_sec: float = 0.7   # Shorter samples get a NaN embedding (dropped downstream)
     batch_size: int = 32
     embedding_column_name: str = "wavlm_embedding"
     use_multiprocessing: bool = True  # Enable multi-GPU processing
@@ -169,6 +170,8 @@ class WavLMWorker:
         """
         # Max length limit from config (30 seconds = 480000 samples @ 16kHz)
         max_allowed_length = int(self.config.max_audio_sec * self.config.target_sr)
+        # Min length: anything shorter is marked as error → NaN embedding downstream.
+        min_allowed_length = int(self.config.min_audio_sec * self.config.target_sr)
 
         processed_audios = []
         error_indices = []
@@ -188,6 +191,13 @@ class WavLMWorker:
                 # Ensure 1D (mono)
                 if sig.dim() > 1:
                     sig = sig.mean(dim=0)
+
+                # Reject too-short audio without spending a separate decode pass
+                # on a dataset.filter — placeholder + NaN out downstream.
+                if sig.shape[0] < min_allowed_length:
+                    processed_audios.append(torch.zeros(1))
+                    error_indices.append(idx)
+                    continue
 
                 # Truncate if exceeds max allowed length
                 if sig.shape[0] > max_allowed_length:
@@ -222,9 +232,10 @@ class WavLMWorker:
         # Convert to numpy
         embeddings_np = embeddings.cpu().numpy()
 
-        # Replace error samples with zero embeddings
+        # Replace error samples with NaN — the NaN filter in
+        # SpeakerEmbeddingProcessor.process drops them before clustering.
         for idx in error_indices:
-            embeddings_np[idx] = np.zeros(128)
+            embeddings_np[idx] = np.full(128, np.nan)
 
         return embeddings_np
 
@@ -249,8 +260,13 @@ def gpu_worker_process(rank: int, config: EmbedderConfig, dataset_shard, audio_c
 
     results = []
     num_samples = len(dataset_shard)
-    batches = [
-        dataset_shard[i:min(i + config.batch_size, num_samples)]
+
+    # Build only the index ranges upfront — slicing the dataset (which decodes
+    # audio when decode=True) happens lazily inside the loader thread so it
+    # overlaps with GPU inference. Materializing all batches eagerly here
+    # would block until the entire shard is decoded into RAM.
+    batch_indices = [
+        (i, min(i + config.batch_size, num_samples))
         for i in range(0, num_samples, config.batch_size)
     ]
 
@@ -261,9 +277,9 @@ def gpu_worker_process(rank: int, config: EmbedderConfig, dataset_shard, audio_c
     def data_loader_thread():
         """Background thread that loads batches asynchronously."""
         try:
-            for batch in batches:
-                audio_dicts = batch[audio_column]
-                prefetch_queue.put(audio_dicts)
+            for start_idx, end_idx in batch_indices:
+                batch = dataset_shard[start_idx:end_idx]
+                prefetch_queue.put(batch[audio_column])
         except Exception as e:
             print(f"[GPU {rank}] Data loader thread error: {e}")
         finally:
@@ -281,7 +297,7 @@ def gpu_worker_process(rank: int, config: EmbedderConfig, dataset_shard, audio_c
     )
 
     # Process batches as they become available
-    for _ in range(len(batches)):
+    for _ in range(len(batch_indices)):
         # Get next batch from prefetch queue (non-blocking if already loaded!)
         audio_dicts = prefetch_queue.get()
 

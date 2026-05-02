@@ -124,7 +124,8 @@ install:
 		umap-learn \
 		hdbscan \
 
-	@$(PIP) install -U "datasets==3.6.0"
+	@$(PIP) install -U "datasets==4.8.2"
+	@$(PIP) install torchcodec
 	@$(PIP) install -U "transformers==4.56.0"
 	$(call ok,All dependencies installed)
 

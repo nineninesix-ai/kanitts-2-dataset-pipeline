@@ -13,11 +13,12 @@ class DatasetConfig:
     add_constant: Optional[List[Dict[str, str]]] = None
     split: str = "train"  # Default to 'train' split
     sub_name: Optional[str] = None  # Dataset subset/configuration name
+    local: bool = False  # If true, load via load_from_disk(name) instead of load_dataset()
 
     @property
     def dataset_prefix(self) -> str:
         """Extract dataset prefix from name (part after /)"""
-        return self.name.split('/')[-1]
+        return self.name.rstrip('/').split('/')[-1]
 
     def get_constant_columns(self) -> Dict[str, str]:
         """Get constant columns as a dictionary"""
@@ -37,6 +38,8 @@ class BaseSettings:
     buffer_size: int
     lines_per_file: int
     load_dataset_num_proc: int = 5  # Default to 5 if not specified
+    do_tokenize: bool = True  # If false, skip NanoCodec tokenization and save the
+                              # speaker-embedded dataset directly (audio preserved).
 
 
 @dataclass
@@ -62,6 +65,7 @@ class SpeakerEmbeddingSettings:
     embedding_column: str
     target_sr: int
     max_audio_sec: float
+    min_audio_sec: float
     batch_size: int
     use_multiprocessing: bool
     do_clusters: bool
@@ -69,6 +73,8 @@ class SpeakerEmbeddingSettings:
     hdbscan_params: dict
     # Resolved at runtime if a naming conflict is detected (see PipelineManager)
     clustering_speaker_column: str = "speaker_id"
+    # If true, replace integer cluster IDs with uuid4 strings for global uniqueness.
+    uuid_labels: bool = False
     group_emb: Optional[GroupEmbeddingSettings] = None
 
 
@@ -96,12 +102,14 @@ class ConfigManager:
             embedding_column=sp.get('model', {}).get('embedding_column', 'wavlm_embedding'),
             target_sr=sp.get('audio', {}).get('target_sample_rate', 16000),
             max_audio_sec=sp.get('audio', {}).get('max_duration_sec', 30.0),
+            min_audio_sec=sp.get('audio', {}).get('min_duration_sec', 0.7),
             batch_size=sp.get('processing', {}).get('batch_size', 2),
             use_multiprocessing=sp.get('processing', {}).get('use_multiprocessing', True),
             do_clusters=sp.get('clustering', {}).get('do_clusters', False),
             umap_params=sp.get('clustering', {}).get('UMAP', {}),
             hdbscan_params=sp.get('clustering', {}).get('HDBSCAN', {}),
             clustering_speaker_column=sp.get('clustering', {}).get('speaker_column', 'speaker_id'),
+            uuid_labels=sp.get('clustering', {}).get('uuid_labels', False),
             group_emb=group_emb,
         )
 
